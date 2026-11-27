@@ -1,0 +1,8 @@
+# Generate the Makefile from _CoqProject
+coq_makefile -f _CoqProject -o Makefile
+
+# Build all .v files into .vo/.vos compiled artifacts
+make
+
+# Clean build artifacts
+make clean

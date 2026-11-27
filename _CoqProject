@@ -1,0 +1,4 @@
+cat << 'EOF' > _CoqProject
+-Q /usr/lib/ocaml/coq/user-contrib/Stdlib Stdlib
+-R . Top
+EOF
