@@ -286,7 +286,6 @@ Ltac solve_canonical :=
 (* A closed value of a type has the shape that type promises. *)
 Lemma canonical_forms_num : forall v, has_type [] v TNum -> value v -> exists n, v = tnum n.
 Proof. solve_canonical. Qed.
-(* intros v Ht Hv.  inversion Hv; subst; inversion Ht; subst. exists n. reflexivity. Qed. *)
 
 Lemma canonical_forms_bool : forall v, has_type [] v TBool -> value v -> exists b, v = tbool b.
 Proof. solve_canonical. Qed.
