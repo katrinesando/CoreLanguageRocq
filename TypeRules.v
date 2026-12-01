@@ -468,39 +468,337 @@ Proof.
   - apply IH; [eapply preservation; eauto | split; assumption].
 Qed.
 
-(* Side Conditions *)
-Fixpoint satisfies_S (e : tm) : Prop :=
+(* Fundamental Lemma And Theorem *)
+
+(* e ⇓ v as a relation on whole derivations. Every rule mirrors a step rule, and [multi_eval] shows that
+   e -->* v with v a value gives eval e v, so the theorem below is about the ⇓ of the report. *)
+Inductive eval : tm -> tm -> Prop :=
+  | E_Val : forall v, value v -> eval v v
+  | E_App : forall e1 e2 x t e v2 v,
+      eval e1 (tabs x t e) -> eval e2 v2 -> fits t v2 -> eval (subst x v2 e) v -> eval (tapp e1 e2) v
+  | E_Arith : forall op e1 e2 n m,
+      eval e1 (tnum n) -> eval e2 (tnum m) -> eval (tarith op e1 e2) (tnum (arith_op op n m))
+  | E_IfTrue : forall e e1 e2 v, eval e (tbool true) -> eval e1 v -> eval (tif e e1 e2) v
+  | E_IfFalse : forall e e1 e2 v, eval e (tbool false) -> eval e2 v -> eval (tif e e1 e2) v
+  | E_Lit : forall u b n, eval (tlit u b n) (tq u b n)
+  | E_Zero : forall u b, eval (tzero u b) (tq u b 0)
+  | E_Add : forall e1 e2 u b n m,
+      eval e1 (tq u b n) -> eval e2 (tq u b m) -> eval (tadd e1 e2) (tq u b (n + m))
+  | E_Scale : forall e1 e2 u b k n,
+      eval e1 (tnum k) -> eval e2 (tq u b n) -> eval (tscale e1 e2) (tq u b (k * n))
+  | E_Leq : forall e1 e2 u b n m,
+      eval e1 (tq u b n) -> eval e2 (tq u b m) -> eval (tleq e1 e2) (tbool (Qle_bool n m))
+  | E_ValOf : forall e u b n, eval e (tq u b n) -> eval (tval e) (tnum n)
+  | E_Conv : forall e u u' b n, eval e (tq u b n) -> eval (tconv u u' e) (tq u' b (n * sigma u / sigma u'))
+  | E_MkDay : forall d, eval (tmkday d) (tdayv (hours d))
+  | E_ToHour : forall ed e h u n,
+      eval ed (tdayv h) -> eval e (tq u PerDay n) -> eval (ttohour ed e) (tq u PerHour (n / h))
+  | E_ToDay : forall ed e h u n,
+      eval ed (tdayv h) -> eval e (tq u PerHour n) -> eval (ttoday ed e) (tq u PerDay (n * h))
+  | E_TotalOfDay : forall ed e h u n,
+      eval ed (tdayv h) -> eval e (tq u PerDay n) -> eval (ttotalofday ed e) (tq u Total n)
+  | E_TotalOfHours : forall ed e h u n,
+      eval ed (tdayv h) -> eval e (tq u PerHour n) -> eval (ttotalofhours ed e) (tq u Total (n * h)).
+
+(* A step followed by an evaluation is an evaluation. *)
+Lemma step_eval : forall e e' v, e --> e' -> eval e' v -> eval e v.
+Proof.
+  intros e e' v Hs. generalize dependent v.
+  induction Hs; intros w Hev; try solve [eauto using eval];
+    inversion Hev; subst;
+    try (match goal with H : value _ |- _ => solve [inversion H] end);
+    eauto using eval.
+Qed.
+
+Lemma multi_eval : forall e v, e -->* v -> value v -> eval e v.
+Proof.
+  intros e v Hm Hv. induction Hm.
+  - apply E_Val. assumption.
+  - eapply step_eval; eauto.
+Qed.
+
+(* A value evaluates only to itself. *)
+Lemma eval_value : forall v w, value v -> eval v w -> w = v.
+Proof. 
+    intros v w Hv He. inversion Hv; subst; inversion He; subst; reflexivity. 
+Qed.
+
+(* Side conditions S1 - S3*)
+Fixpoint sc (e : tm) : Prop :=
   match e with
-  | tvar _ | tnum _ | tbool _ | tzero _ _ => True
-  | tlit _ PerHour _ => False (* S3: no per-hour literals *)
-  | tlit _ _ _ => True
-  | tq _ _ _ | tdayv _ => False (* S2: no runtime values *)
-  | tmkday _ => False (* S1: no mkDay *)
-  | tabs _ _ e1 | tval e1 | tconv _ _ e1 => satisfies_S e1
+  | tmkday _ => False                                    (* (S1) no mkDay *)
+  | tq _ _ _ | tdayv _ => False                          (* (S2) no run-time values *)
+  | tlit _ PerHour _ => False                            (* (S3) no per-hour literal *)
+  | tvar _ | tnum _ | tbool _ | tlit _ _ _ | tzero _ _ => True
+  | tabs _ _ e1 | tval e1 | tconv _ _ e1 => sc e1
   | tapp e1 e2 | tarith _ e1 e2 | tadd e1 e2 | tscale e1 e2 | tleq e1 e2
-  | ttohour e1 e2 | ttoday e1 e2 | ttotalofday e1 e2 | ttotalofhours e1 e2 =>
-      satisfies_S e1 /\ satisfies_S e2
-  | tif e1 e2 e3 => satisfies_S e1 /\ satisfies_S e2 /\ satisfies_S e3
+  | ttohour e1 e2 | ttoday e1 e2 | ttotalofday e1 e2 | ttotalofhours e1 e2 => sc e1 /\ sc e2
+  | tif e0 e1 e2 => sc e0 /\ sc e1 /\ sc e2
   end.
 
-(* TODO - Prove *)
-(* Theorem noGasDayNoConversion :
-    forall f u n v,
-    has_type [] f (TArrow (TQ u PerDay) (TQ u PerHour)) ->
-    satisfies_S f ->
-    tapp f (tq u PerDay n) -->* v ->
-    value v ->
-    exists m, v = tq u PerHour m /\ m == 0.
-Proof.
-    intros f u n v Ht Hs Hm Hv.
-    remember (tapp f (tq u PerDay n)) as e eqn:Heqe.
-    induction Hm; subst; auto.
-    - (* e --> e' *)
-      destruct (progress _ _ Ht) as [Hv' | [e' Hstep]]; auto.
-      + (* e is a value *)
-        inversion Hv'; subst. inversion Ht; subst. exists (n / n0). *)
-    
+(* Free variables *)
+Fixpoint fv (e : tm) : list string :=
+  match e with
+  | tvar x => [x]
+  | tabs x _ e1 => remove string_dec x (fv e1)
+  | tapp e1 e2 | tarith _ e1 e2 | tadd e1 e2 | tscale e1 e2 | tleq e1 e2
+  | ttohour e1 e2 | ttoday e1 e2 | ttotalofday e1 e2 | ttotalofhours e1 e2 => fv e1 ++ fv e2
+  | tif e0 e1 e2 => fv e0 ++ fv e1 ++ fv e2
+  | tval e1 | tconv _ _ e1 => fv e1
+  | tnum _ | tbool _ | tlit _ _ _ | tzero _ _ | tq _ _ _ | tmkday _ | tdayv _ => []
+  end.
 
-(* End Semantics. *)
+Definition closed (e : tm) : Prop := forall x, ~ In x (fv e).
+
+Lemma subst_not_free : forall y s e, ~ In y (fv e) -> subst y s e = e.
+Proof.
+  intros y s e. induction e; simpl; intros Hnf; rewrite ?in_app_iff in Hnf;
+    try reflexivity; 
+    try solve [ f_equal;
+                match goal with IH : _ -> subst _ _ ?e = ?e |- subst _ _ ?e = ?e => apply IH end;
+                intro; apply Hnf; tauto ]. 
+  - (* tvar *) destruct (String.eqb_spec y x); [subst; exfalso; apply Hnf; left; reflexivity | reflexivity].
+  - (* tabs *) destruct (String.eqb_spec y x); [reflexivity |].
+    rewrite IHe; [reflexivity |]. intro Hin. apply Hnf. apply in_in_remove; assumption.
+Qed.
+
+(* A substitution gamma maps variables to values. The newest binding comes first, as in contexts. *)
+Definition env : Type := list (string * tm).
+
+Fixpoint lookup_env (ss : env) (x : string) : option tm :=
+  match ss with
+  | [] => None
+  | (y, v) :: ss' => if String.eqb x y then Some v else lookup_env ss' x
+  end.
+
+(* gamma without x, used under a binder of x. *)
+Fixpoint drop (x : string) (ss : env) : env :=
+  match ss with
+  | [] => []
+  | (y, v) :: ss' => if String.eqb x y then drop x ss' else (y, v) :: drop x ss'
+  end.
+
+Lemma lookup_drop_eq : forall ss x, lookup_env (drop x ss) x = None.
+Proof.
+  induction ss as [| [y v] ss IH]; intros x; simpl; auto.
+  destruct (String.eqb x y) eqn:Hxy; simpl; try rewrite Hxy; auto.
+Qed.
+
+Lemma lookup_drop_neq : forall ss x y, x <> y -> lookup_env (drop x ss) y = lookup_env ss y.
+Proof.
+  induction ss as [| [z v] ss IH]; intros x y Hxy; simpl; auto.
+  destruct (String.eqb_spec x z); simpl.
+  - subst. destruct (String.eqb_spec y z); [congruence | auto].
+  - rewrite IH by assumption. reflexivity.
+Qed.
+
+Definition closed_env (ss : env) : Prop := forall x v, lookup_env ss x = Some v -> closed v.
+
+Lemma closed_env_drop : forall ss x, closed_env ss -> closed_env (drop x ss).
+Proof.
+  intros ss x Hc y v Hy. destruct (String.eqb_spec x y).
+  - subst. rewrite lookup_drop_eq in Hy. discriminate.
+  - rewrite lookup_drop_neq in Hy by assumption. eauto.
+Qed.
+
+(* gamma(e): replace every free variable of e by its value in gamma, all at once. *)
+Fixpoint msubst (ss : env) (e : tm) : tm :=
+  match e with
+  | tvar x => match lookup_env ss x with Some v => v | None => e end
+  | tabs x t e1 => tabs x t (msubst (drop x ss) e1)
+  | tapp e1 e2 => tapp (msubst ss e1) (msubst ss e2)
+  | tarith op e1 e2 => tarith op (msubst ss e1) (msubst ss e2)
+  | tif e0 e1 e2 => tif (msubst ss e0) (msubst ss e1) (msubst ss e2)
+  | tadd e1 e2 => tadd (msubst ss e1) (msubst ss e2)
+  | tscale e1 e2 => tscale (msubst ss e1) (msubst ss e2)
+  | tleq e1 e2 => tleq (msubst ss e1) (msubst ss e2)
+  | tval e1 => tval (msubst ss e1)
+  | tconv u u' e1 => tconv u u' (msubst ss e1)
+  | ttohour ed e1 => ttohour (msubst ss ed) (msubst ss e1)
+  | ttoday ed e1 => ttoday (msubst ss ed) (msubst ss e1)
+  | ttotalofday ed e1 => ttotalofday (msubst ss ed) (msubst ss e1)
+  | ttotalofhours ed e1 => ttotalofhours (msubst ss ed) (msubst ss e1)
+  | tnum _ | tbool _ | tlit _ _ _ | tzero _ _ | tq _ _ _ | tmkday _ | tdayv _ => e
+  end.
+
+Lemma msubst_nil : forall e, msubst [] e = e.
+Proof. induction e; simpl; congruence. Qed.
+
+(* The free variables of γ(e) are the free variables of e that γ does not replace. *)
+Lemma fv_msubst : forall e ss z, closed_env ss -> In z (fv (msubst ss e)) -> In z (fv e) /\ lookup_env ss z = None.
+Proof.
+  induction e; intros ss z Hc Hz; simpl in Hz |- *; rewrite ?in_app_iff in Hz |- *;
+    try contradiction;
+    try solve [ repeat match goal with H : _ \/ _ |- _ => destruct H end;
+                match goal with
+                | H : In z (fv (msubst ss ?e)), IH : forall _ _, closed_env _ -> In _ (fv (msubst _ ?e)) -> _ |- _ =>
+                    destruct (IH ss z Hc H); split; [tauto | assumption]
+                end ].
+  - (* tvar *) destruct (lookup_env ss x) eqn:Hl.
+    + exfalso. exact (Hc x t Hl z Hz).
+    + simpl in Hz. destruct Hz as [Hz | []]. subst. auto.
+  - (* tabs *) apply in_remove in Hz as [Hz Hne].
+    destruct (IHe (drop x ss) z (closed_env_drop ss x Hc) Hz) as [Hin Hl].
+    split; [apply in_in_remove; assumption |].
+    rewrite lookup_drop_neq in Hl; [assumption | congruence].
+Qed.
+
+(* Substituting one more closed value, for a variable that γ does not cover, extends γ. *)
+Lemma subst_msubst : forall e ss y w,
+  closed_env ss -> lookup_env ss y = None -> subst y w (msubst ss e) = msubst ((y, w) :: ss) e.
+Proof.
+  induction e; intros ss y w Hc Hn; simpl; try reflexivity; try solve [f_equal; auto].
+  - (* tvar *) destruct (String.eqb_spec x y).
+    + subst. rewrite Hn. simpl. rewrite String.eqb_refl. reflexivity.
+    + destruct (lookup_env ss x) eqn:Hl.
+      * apply subst_not_free. exact (Hc x t Hl y).
+      * simpl. destruct (String.eqb_spec y x); [congruence | reflexivity].
+  - (* tabs *) destruct (String.eqb_spec y x).
+    + subst. rewrite String.eqb_refl. reflexivity.
+    + destruct (String.eqb_spec x y); [congruence |]. f_equal. apply IHe.
+      * apply closed_env_drop. assumption.
+      * rewrite lookup_drop_neq by congruence. assumption.
+Qed.
+
+(* A well-typed term only has free variables from its context. *)
+Lemma typing_fv : forall G e t z, has_type G e t -> In z (fv e) -> exists t', lookup G z = Some t'.
+Proof.
+  intros G e t z Ht. induction Ht; simpl; intros Hz; rewrite ?in_app_iff in Hz;
+    try solve [ repeat match goal with H : _ \/ _ |- _ => destruct H end; subst; try contradiction; eauto ].
+  (* T_Fun *)
+  apply in_remove in Hz as [Hz Hne]. destruct (IHHt Hz) as [t' Hl]. simpl in Hl.
+  destruct (String.eqb_spec z x); [contradiction | eauto].
+Qed.
+
+(* Good values V[tau] and good terms epsilon[tau] *)
+(* V[tau] - The values are also closed - implicit in the report *)
+Fixpoint V (t : ty) (v : tm) : Prop :=
+  match t with
+  | TNum => exists n, v = tnum n
+  | TBool => exists b, v = tbool b
+  | TQ u PerHour => exists n, v = tq u PerHour n /\ n == 0              (* only zero *)
+  | TQ u b => exists n, v = tq u b n                                    (* all daily and total values *)
+  | TDay => False                                                       (* no gas day *)
+  | TArrow t1 t2 =>                                                     (* good inputs, good results *)
+      closed v /\ exists x e, v = tabs x t1 e /\ forall v', V t1 v' -> forall w, eval (subst x v' e) w -> V t2 w
+  end.
+
+(* epsilon[tau]: every result is good. *)
+Definition E (t : ty) (e : tm) : Prop := forall v, eval e v -> V t v.
+
+Lemma V_value : forall t v, V t v -> value v.
+Proof.
+  intros t v HV. destruct t as [| | u b | | t1 t2]; try destruct b; simpl in HV;
+    repeat match goal with H : exists _, _ |- _ => destruct H | H : _ /\ _ |- _ => destruct H end;
+    subst; try contradiction; auto.
+Qed.
+
+Lemma V_closed : forall t v, V t v -> closed v.
+Proof.
+  intros t v HV. destruct t as [| | u b | | t1 t2]; try destruct b; simpl in HV;
+    repeat match goal with H : exists _, _ |- _ => destruct H | H : _ /\ _ |- _ => destruct H end;
+    subst; try contradiction;  try assumption; intros z Hz; simpl in Hz; contradiction.
+Qed.
+
+(* gamma satisies Gamma : every variable of Gamma gets a good value. The values of gamma are closed, also those of variables that are
+   not in Gamma; dom(gamma) = dom(Gamma) is not needed. *)
+Definition inst (G : ctx) (ss : env) : Prop :=
+  closed_env ss /\ forall x t, lookup G x = Some t -> exists v, lookup_env ss x = Some v /\ V t v.
+
+(* Fundamental Lemma *)
+Ltac use_ih ss Hinst :=
+  repeat match goal with
+  | Hx : eval (msubst ss ?e) ?v, IH : sc ?e -> _ |- _ =>
+      let HV := fresh "HV" in
+      pose proof (IH ltac:(tauto) ss Hinst _ Hx) as HV; clear Hx; simpl in HV
+  end.
+
+(* A quantity result: hourly results are zero because the hourly operands are zero. *)
+Ltac quantity b :=
+  destruct b; simpl in *; try contradiction;
+  repeat match goal with
+  | H : exists _, _ |- _ => destruct H
+  | H : _ /\ _ |- _ => destruct H
+  | H : tq _ _ _ = tq _ _ _ |- _ => injection H; clear H; intros; subst
+  end;
+  first [ eexists; reflexivity
+        | eexists; split;
+          [ reflexivity
+          | repeat (match goal with H : _ == 0 |- _ => rewrite H; clear H end); try unfold Qdiv; ring ] ].
+
+Lemma inst_extend : forall G ss x t v,
+  inst G ss -> V t v -> inst ((x, t) :: G) ((x, v) :: drop x ss).
+Proof.
+  intros G ss x t v [Hc Hg] Hv. split.
+  - intros y vy Hy. simpl in Hy. destruct (String.eqb y x).
+    + injection Hy as <-. exact (V_closed _ _ Hv).
+    + exact (closed_env_drop ss x Hc _ _ Hy).
+  - intros y ty Hy. simpl in Hy |- *. destruct (String.eqb_spec y x).
+    + injection Hy as <-. eauto.
+    + rewrite lookup_drop_neq by congruence. eauto.
+Qed.
+
+Lemma closed_msubst : forall G e t ss,
+  has_type G e t -> inst G ss -> closed (msubst ss e).
+Proof.
+  intros G e t ss Ht [Hc Hg] z Hz.
+  destruct (fv_msubst e ss z Hc Hz) as [Hz' Hn].
+  destruct (typing_fv _ _ _ z Ht Hz') as [tz Hlz].
+  destruct (Hg _ _ Hlz) as [vz [Hlv _]]. congruence.
+Qed.
+
+Ltac finish_eval ss Hinst :=
+  inversion 1; subst;
+  try match goal with H : value _ |- _ => solve [inversion H] end;
+  use_ih ss Hinst;
+  try match goal with
+  | HV : closed (tabs _ _ _) /\ _ |- _ =>
+      destruct HV as [_ [x' [e' [Heq Hf]]]]; injection Heq; intros; subst; eauto
+  end;
+  try solve [ contradiction | assumption | simpl; eauto | match goal with |- V (TQ _ ?b) _ => quantity b end ].
+Lemma fundamental : 
+  forall G e t, has_type G e t -> sc e -> forall ss, inst G ss -> E t (msubst ss e).
+Proof.
+  unfold E. intros G e t Ht.
+  induction Ht; intros Hsc ss Hinst w Hev; simpl in Hsc, Hev; try contradiction; 
+  (* All other cases: T_App, T_Fun, T_Num..T_Conv, T_ToHour..T_TotalOfHours *)
+  try solve  [revert Hev; finish_eval ss Hinst].
+  - (* T_Var *)
+    destruct Hinst as [_ Hg], (Hg x t H) as [v [Hl Hv]].
+    rewrite Hl in Hev. apply eval_value in Hev; [subst; exact Hv | exact (V_value _ _ Hv)].
+  - (* T_Fun *)
+    apply eval_value in Hev; [subst | constructor]. simpl. split.
+    + exact (closed_msubst _ (tabs x t1 e) _ ss (T_Fun _ _ _ _ _ Ht) Hinst).
+    + exists x, (msubst (drop x ss) e). split; [reflexivity |].
+      intros v' Hv' w' Hw'.
+      rewrite subst_msubst in Hw' by (destruct Hinst; auto using closed_env_drop, lookup_drop_eq).
+      eauto using inst_extend.
+Qed.
+
+(* Theorem 1 : No gas day, no conversion *)
+Theorem no_day_no_conversion : forall f u n v,
+  has_type [] f (TArrow (TQ u PerDay) (TQ u PerHour)) ->
+  sc f ->
+  tapp f (tq u PerDay n) -->* v -> value v ->
+  exists m, v = tq u PerHour m /\ m == 0.
+Proof.
+  intros f u n v Ht Hsc Hm Hv.
+  (* By Lemma 4 with the empty γ, f is a good term *)
+  assert (Hf : E (TArrow (TQ u PerDay) (TQ u PerHour)) f).
+  { rewrite <- (msubst_nil f). apply (fundamental [] f _ Ht Hsc []).
+    split; [intros x w Hx; discriminate Hx | intros x t Hx; discriminate Hx]. }
+  apply multi_eval in Hm; [| exact Hv].
+  inversion Hm; subst; 
+  try (match goal with H : value (tapp _ _) |- _ => solve [inversion H] end).
+  match goal with
+  | H1 : eval f (tabs _ _ _), H2 : eval (tq u PerDay n) _, H3 : eval (subst _ _ _) v |- _ =>
+      destruct (Hf _ H1) as [_ [x' [e' [Heq Hgood]]]]; injection Heq; intros; subst;
+      apply eval_value in H2; [subst | constructor];
+      assert (Hn : V (TQ u PerDay) (tq u PerDay n)) by (simpl; eauto);
+      exact (Hgood _ Hn _ H3)
+  end.
+Qed.
+
+End Semantics.
 
 
